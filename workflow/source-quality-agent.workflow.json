@@ -1,0 +1,167 @@
+{
+  "name": "Source-Quality Eval Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "source-quality",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b1000000-0000-0000-0000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 360],
+      "webhookId": "source-quality"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Cheap guardrail BEFORE spending a model call.\n// Refuse on near-empty input instead of letting the LLM guess.\nconst d = $json.body || $json;\nconst sources = Array.isArray(d.sources) ? d.sources : [];\nif (sources.length < 2) {\n  return { json: { _short_circuit: true, verdict: 'refuse', failing_rules: ['insufficient_input'], reason: 'fewer than 2 parseable sources', scores: {} } };\n}\nreturn { json: { _short_circuit: false, story: d.story || '', sources } };"
+      },
+      "id": "b1000000-0000-0000-0000-000000000002",
+      "name": "Input Guardrail",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "typeValidation": "loose" },
+          "combinator": "and",
+          "conditions": [
+            { "leftValue": "={{ $json._short_circuit }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b1000000-0000-0000-0000-000000000003",
+      "name": "Refused?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 360]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Evaluate this content's source quality against the rubric and return ONLY the structured verdict.\n\nSTORY: {{ $json.story }}\nSOURCES (json): {{ JSON.stringify($json.sources) }}",
+        "options": {
+          "systemMessage": "You are a source-quality auditor. Apply this rubric exactly.\nTiers: T1 = primary/authoritative, T2 = reputable secondary, T3 = weak/unvetted.\nPASS only if ALL hold: (1) >=3 independent sources (distinct domain+author), (2) >=5 distinct domains, (3) >=1 T1 source, (4) no single domain > 50% of citations.\nIf any fail -> verdict 'fail' and name the failing rule keys: independent_sources, distinct_domains, has_t1, max_domain_share.\nIf it passes all hard rules but sits at minimum breadth (exactly 5 distinct domains) AND includes a weak T3 source -> verdict 'review'.\nNever invent sources. Do not guess. Be deterministic. Output must match the parser schema."
+        }
+      },
+      "id": "b1000000-0000-0000-0000-000000000004",
+      "name": "Source-Quality Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [900, 460]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-6",
+        "options": { "temperature": 0 }
+      },
+      "id": "b1000000-0000-0000-0000-000000000005",
+      "name": "Chat Model (temp 0)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [840, 660],
+      "credentials": { "anthropicApi": { "id": "ANTHROPIC_CREDENTIAL", "name": "Your Anthropic key" } }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\"verdict\", \"scores\", \"failing_rules\", \"reason\"],\n  \"properties\": {\n    \"verdict\": { \"type\": \"string\", \"enum\": [\"pass\", \"fail\", \"review\", \"refuse\"] },\n    \"scores\": { \"type\": \"object\" },\n    \"failing_rules\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } },\n    \"reason\": { \"type\": \"string\" }\n  }\n}"
+      },
+      "id": "b1000000-0000-0000-0000-000000000006",
+      "name": "Structured Output (guardrail)",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [1020, 660]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "typeValidation": "loose" },
+          "combinator": "and",
+          "conditions": [
+            { "leftValue": "={{ $json.output.verdict }}", "rightValue": "review", "operator": { "type": "string", "operation": "equals" } }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b1000000-0000-0000-0000-000000000007",
+      "name": "Needs human review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1240, 460]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.REVIEW_QUEUE_URL }}",
+        "sendBody": true,
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({ verdict: $json.output, story: $json.story, queued_at: $now.toISO() }) }}",
+        "options": {}
+      },
+      "id": "b1000000-0000-0000-0000-000000000008",
+      "name": "Flag for review (human-in-loop)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1480, 320]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ JSON.stringify($json.output || $json) }}", "options": {} },
+      "id": "b1000000-0000-0000-0000-000000000009",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1720, 460]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ JSON.stringify($json) }}", "options": {} },
+      "id": "b1000000-0000-0000-0000-00000000000a",
+      "name": "Respond (refused)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "content": "## Source-Quality Eval Agent\n**Guardrail** (refuse on empty) → **Agent** (rubric, temp 0) → **Structured output** (schema enforced) → **Human-in-the-loop** on `review`.\n\nThe eval suite in `/evals` scores THIS agent against a gold set and gates regressions.",
+        "height": 220, "width": 420, "color": 5
+      },
+      "id": "b1000000-0000-0000-0000-00000000000b",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 80]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Input Guardrail", "type": "main", "index": 0 }]] },
+    "Input Guardrail": { "main": [[{ "node": "Refused?", "type": "main", "index": 0 }]] },
+    "Refused?": {
+      "main": [
+        [{ "node": "Respond (refused)", "type": "main", "index": 0 }],
+        [{ "node": "Source-Quality Agent", "type": "main", "index": 0 }]
+      ]
+    },
+    "Chat Model (temp 0)": { "ai_languageModel": [[{ "node": "Source-Quality Agent", "type": "ai_languageModel", "index": 0 }]] },
+    "Structured Output (guardrail)": { "ai_outputParser": [[{ "node": "Source-Quality Agent", "type": "ai_outputParser", "index": 0 }]] },
+    "Source-Quality Agent": { "main": [[{ "node": "Needs human review?", "type": "main", "index": 0 }]] },
+    "Needs human review?": {
+      "main": [
+        [{ "node": "Flag for review (human-in-loop)", "type": "main", "index": 0 }],
+        [{ "node": "Respond", "type": "main", "index": 0 }]
+      ]
+    },
+    "Flag for review (human-in-loop)": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": {},
+  "tags": [{ "name": "ai" }, { "name": "evals" }, { "name": "trust" }]
+}

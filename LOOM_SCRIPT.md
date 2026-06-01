@@ -30,6 +30,6 @@
 
 ---
 
-**On-screen end card:** repo link · "github.com/<handle>/source-quality-eval-agent" · "Tom Frerich — n8n in production."
+**On-screen end card:** repo link · "github.com/SCHLUESSELKIND/source-quality-eval-agent" · "Tom Frerich — n8n in production."
 
 **Do NOT show:** real emails, domains, API keys, the production orchestrator internals. Test data only. Run `SECURITY_CHECKLIST.md` before publishing the repo or the video.
